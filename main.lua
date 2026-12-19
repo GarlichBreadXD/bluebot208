@@ -50,7 +50,7 @@ local function containsBlockedWord(content)
 end
 
 local function hasPermission(message, permission)
-	if not message.member or not message.member:hasPermission(permission) then
+	if not message.member or not message.member:hasPermission(message.channel, permission) then
 		sendMessage(message.channel, 'You do not have permission to use that command.')
 		return false
 	end
@@ -107,7 +107,7 @@ client:on('messageCreate', function(message)
 		return
 	end
 
-	if not (message.member and message.member:hasPermission('manageMessages')) and containsBlockedWord(message.content or '') then
+	if not (message.member and message.member:hasPermission(message.channel, 'manageMessages')) and containsBlockedWord(message.content or '') then
 		local deleted, err = message:delete()
 		if not deleted then
 			logError('could not delete a blocked-word message', err)
