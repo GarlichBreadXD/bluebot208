@@ -93,9 +93,9 @@ client:on('guildMemberAdd', function(member)
 		return
 	end
 
-	local channel = client:getChannel(welcomeChannelId)
-	if not channel or not channel.guild or channel.guild.id ~= member.guild.id then
-		logError('welcome channel is missing or is not in the joining member\'s server')
+	local channel = member.guild:getChannel(welcomeChannelId)
+	if not channel then
+		logError('welcome channel is missing from the joining member\'s server')
 		return
 	end
 
