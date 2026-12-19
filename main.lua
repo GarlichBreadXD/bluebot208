@@ -1,23 +1,65 @@
 local discordia = require('discordia')
-local blockedWords = require('./blocked_words')
+require('discordia-interactions')
 
+local blockedWords = require('./blocked_words')
 local token = os.getenv('DISCORD_TOKEN')
 if not token or token == '' then
 	error('DISCORD_TOKEN is required')
 end
 
 local welcomeChannelId = os.getenv('WELCOME_CHANNEL_ID')
-local prefix = '!'
+local guildId = os.getenv('GUILD_ID')
 local client = discordia.Client()
-local intents = discordia.enums.gatewayIntent
+local optionType = {
+	string = 3,
+	integer = 4,
+	user = 6,
+}
 
-client:enableIntents(intents.guilds)
-client:enableIntents(intents.guildMessages)
-client:enableIntents(intents.messageContent)
-client:enableIntents(intents.guildMembers)
+client:enableIntents(discordia.enums.gatewayIntent.guilds)
+client:enableIntents(discordia.enums.gatewayIntent.guildMessages)
+client:enableIntents(discordia.enums.gatewayIntent.messageContent)
+client:enableIntents(discordia.enums.gatewayIntent.guildMembers)
+
+local applicationCommands = {
+	{
+		name = 'help',
+		description = 'Show BlueBot208 commands',
+	},
+	{
+		name = 'kick',
+		description = 'Kick a member from this server',
+		options = {
+			{name = 'member', description = 'Member to kick', type = optionType.user, required = true},
+			{name = 'reason', description = 'Reason for the kick', type = optionType.string},
+		},
+	},
+	{
+		name = 'ban',
+		description = 'Ban a member from this server',
+		options = {
+			{name = 'member', description = 'Member to ban', type = optionType.user, required = true},
+			{name = 'reason', description = 'Reason for the ban', type = optionType.string},
+		},
+	},
+	{
+		name = 'clear',
+		description = 'Delete recent messages from this channel',
+		options = {
+			{name = 'amount', description = 'Number of messages to delete (1-100)', type = optionType.integer, required = true, min_value = 1, max_value = 100},
+		},
+	},
+}
 
 local function logError(context, err)
 	print(('BlueBot208: %s: %s'):format(context, tostring(err or 'unknown error')))
+end
+
+local function reply(interaction, content, ephemeral)
+	local sent, err = interaction:reply(content, ephemeral)
+	if not sent then
+		logError('could not reply to an interaction', err)
+	end
 end
 
 local function sendMessage(channel, content)
@@ -49,36 +91,44 @@ local function containsBlockedWord(content)
 	return false
 end
 
-local function hasPermission(message, permission)
-	if not message.member or not message.member:hasPermission(message.channel, permission) then
-		sendMessage(message.channel, 'You do not have permission to use that command.')
+local function hasPermission(interaction, permission)
+	if not interaction.member or not interaction.member:hasPermission(interaction.channel, permission) then
+		reply(interaction, 'You do not have permission to use that command.', true)
 		return false
 	end
 	return true
 end
 
-local function reportAction(message, success, err, successText)
+local function reportAction(interaction, success, err, successText)
 	if not success then
 		logError('moderation action failed', err)
-		sendMessage(message.channel, 'That action failed. Check the bot permissions and role order.')
+		reply(interaction, 'That action failed. Check the bot permissions and role order.', true)
 		return
 	end
-	sendMessage(message.channel, successText)
+	reply(interaction, successText, true)
 end
 
-local function getTargetAndReason(args)
-	local targetId = args:match('^<@!?([0-9]+)>') or args:match('^([0-9]+)')
-	if not targetId then
-		return nil, nil
+local function getOption(options, name)
+	for _, option in ipairs(options or {}) do
+		if option.name == name then
+			return option.value
+		end
 	end
-	local reason = args:gsub('^<@!?[0-9]+>%s*', '')
-	if reason == args then
-		reason = args:gsub('^[0-9]+%s*', '')
+	return nil
+end
+
+local function registerApplicationCommands()
+	local endpoint = '/applications/' .. client.user.id .. '/commands'
+	if guildId and guildId ~= '' then
+		endpoint = '/applications/' .. client.user.id .. '/guilds/' .. guildId .. '/commands'
 	end
-	if reason == '' then
-		reason = 'No reason provided'
+
+	local registered, err = client._api:request('PUT', endpoint, applicationCommands)
+	if not registered then
+		logError('could not register slash commands', err)
+		return
 	end
-	return targetId, reason
+	print('BlueBot208 slash commands registered.')
 end
 
 client:on('ready', function()
@@ -86,6 +136,7 @@ client:on('ready', function()
 	if not welcomeChannelId or welcomeChannelId == '' then
 		print('WELCOME_CHANNEL_ID is not set; welcome messages are disabled.')
 	end
+	registerApplicationCommands()
 end)
 
 client:on('guildMemberAdd', function(member)
@@ -114,53 +165,51 @@ client:on('messageCreate', function(message)
 			return
 		end
 		sendMessage(message.channel, 'Please keep the language appropriate.')
+	end
+end)
+
+client:on('interactionCreate', function(interaction)
+	if interaction.type ~= discordia.enums.interactionType.applicationCommand or not interaction.data then
 		return
 	end
 
-	local command, args = (message.content or ''):match('^' .. prefix .. '([%w]+)%s*(.*)$')
-	if not command then
-		return
-	end
-	command = string.lower(command)
-
+	local command = interaction.data.name
+	local options = interaction.data.options or {}
 	if command == 'help' then
-		sendMessage(message.channel, 'Commands: `!kick @member [reason]`, `!ban @member [reason]`, `!clear <1-100>`, `!help`.')
-	elseif command == 'kick' then
-		if not hasPermission(message, 'kickMembers') then
+		reply(interaction, 'Commands: `/kick`, `/ban`, `/clear`, `/help`.', true)
+	elseif command == 'kick' or command == 'ban' then
+		local permission = command == 'kick' and 'kickMembers' or 'banMembers'
+		if not hasPermission(interaction, permission) then
 			return
 		end
-		local targetId, reason = getTargetAndReason(args)
-		if not targetId then
-			sendMessage(message.channel, 'Usage: `!kick @member [reason]`')
+		local memberId = getOption(options, 'member')
+		if not memberId then
+			reply(interaction, 'Choose a member to moderate.', true)
 			return
 		end
-		local success, err = message.guild:kickUser(targetId, reason)
-		reportAction(message, success, err, 'Member kicked.')
-	elseif command == 'ban' then
-		if not hasPermission(message, 'banMembers') then
-			return
+		local reason = getOption(options, 'reason') or 'No reason provided'
+		local success, err
+		if command == 'kick' then
+			success, err = interaction.guild:kickUser(memberId, reason)
+			reportAction(interaction, success, err, 'Member kicked.')
+		else
+			success, err = interaction.guild:banUser(memberId, reason)
+			reportAction(interaction, success, err, 'Member banned.')
 		end
-		local targetId, reason = getTargetAndReason(args)
-		if not targetId then
-			sendMessage(message.channel, 'Usage: `!ban @member [reason]`')
-			return
-		end
-		local success, err = message.guild:banUser(targetId, reason)
-		reportAction(message, success, err, 'Member banned.')
 	elseif command == 'clear' then
-		if not hasPermission(message, 'manageMessages') then
+		if not hasPermission(interaction, 'manageMessages') then
 			return
 		end
-		local amount = tonumber(args)
-		if not amount or amount < 1 or amount > 100 or amount % 1 ~= 0 then
-			sendMessage(message.channel, 'Usage: `!clear <1-100>`')
+		local amount = getOption(options, 'amount')
+		if type(amount) ~= 'number' or amount < 1 or amount > 100 or amount % 1 ~= 0 then
+			reply(interaction, 'Choose a number from 1 to 100.', true)
 			return
 		end
 
-		local messages, fetchError = message.channel:getMessages(amount)
+		local messages, fetchError = interaction.channel:getMessages(amount)
 		if not messages then
 			logError('could not fetch messages to clear', fetchError)
-			sendMessage(message.channel, 'Could not fetch messages to clear.')
+			reply(interaction, 'Could not fetch messages to clear.', true)
 			return
 		end
 		local messageIds = {}
@@ -168,12 +217,12 @@ client:on('messageCreate', function(message)
 			table.insert(messageIds, recentMessage.id)
 		end
 		if #messageIds == 0 then
-			sendMessage(message.channel, 'There are no recent messages to clear.')
+			reply(interaction, 'There are no recent messages to clear.', true)
 			return
 		end
 
-		local success, err = message.channel:bulkDelete(messageIds)
-		reportAction(message, success, err, ('Deleted %d recent message(s).'):format(#messageIds))
+		local success, err = interaction.channel:bulkDelete(messageIds)
+		reportAction(interaction, success, err, ('Deleted %d recent message(s).'):format(#messageIds))
 	end
 end)
 

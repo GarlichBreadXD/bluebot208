@@ -5,8 +5,7 @@ A small Discord moderation and welcome bot written in Lua with [Discordia](https
 ## Features
 
 - Deletes messages containing configured blocked words (case-insensitive and punctuation-normalized).
-- `!kick @member [reason]` and `!ban @member [reason]` moderation commands.
-- `!clear <1-100>` deletes recent messages in the current channel, including the command message. Discord does not allow bulk deletion of messages older than 14 days.
+- `/kick`, `/ban`, `/clear`, and `/help` slash commands.
 - Posts a welcome message when a member joins, if `WELCOME_CHANNEL_ID` is configured.
 - Members with **Manage Messages** are exempt from the blocked-word filter; moderation commands require their matching Discord permissions.
 
@@ -18,23 +17,30 @@ A small Discord moderation and welcome bot written in Lua with [Discordia](https
    lit install SinisterRectus/discordia
    ```
 
-2. Create a Discord application and bot in the [Developer Portal](https://discord.com/developers/applications). Enable **Message Content Intent** and **Server Members Intent** under **Bot > Privileged Gateway Intents**.
-3. Invite the bot with View Channels, Send Messages, Read Message History, Manage Messages, Kick Members, and Ban Members permissions. Keep the bot's role above members it should moderate.
-4. Set the bot token and welcome channel ID in the environment, then run the bot:
+2. Install the Discordia interaction extension. Its README currently recommends cloning it directly into `deps`:
+
+   ```sh
+   git clone https://github.com/Bilal2453/discordia-interactions.git ./deps/discordia-interactions
+   ```
+
+3. Create a Discord application and bot in the [Developer Portal](https://discord.com/developers/applications). Enable **Message Content Intent** and **Server Members Intent** under **Bot > Privileged Gateway Intents**. Invite the app with both the `bot` and `applications.commands` scopes.
+4. Give the bot View Channels, Send Messages, Read Message History, Manage Messages, Kick Members, and Ban Members permissions. Keep its role above members it should moderate.
+5. Set the token and optional IDs in the environment, then run the bot:
 
    ```sh
    export DISCORD_TOKEN="your-bot-token"
    export WELCOME_CHANNEL_ID="your-welcome-channel-id"
+   export GUILD_ID="your-test-server-id" # optional; guild commands appear immediately
    luvit main.lua
    ```
 
-   `WELCOME_CHANNEL_ID` is optional; without it, join events are ignored. Never commit your bot token.
+   If `GUILD_ID` is omitted, BlueBot208 registers global commands, which can take time to appear. `WELCOME_CHANNEL_ID` is optional; without it, join events are ignored. Never commit your bot token.
 
 ## Commands
 
-- `!help` — show available commands.
-- `!kick @member [reason]` — kick a member (requires Kick Members).
-- `!ban @member [reason]` — ban a member (requires Ban Members).
-- `!clear <1-100>` — delete up to 100 recent messages (requires Manage Messages).
+- `/help` — show available commands.
+- `/kick member reason` — kick a member (requires Kick Members).
+- `/ban member reason` — ban a member (requires Ban Members).
+- `/clear amount` — delete 1–100 recent messages in the current channel (requires Manage Messages). Discord does not allow bulk deletion of messages older than 14 days.
 
 Edit `blocked_words.lua` to tailor the filter to your server. It matches whole words after lowercasing and replacing punctuation with spaces; it is a basic filter, not a complete moderation solution.
