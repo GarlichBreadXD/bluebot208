@@ -9,6 +9,7 @@ end
 
 local welcomeChannelId = os.getenv('WELCOME_CHANNEL_ID')
 local guildId = os.getenv('GUILD_ID')
+local prefix = '!'
 local client = discordia.Client()
 local optionType = {
 	string = 3,
@@ -99,6 +100,14 @@ local function hasPermission(interaction, permission)
 	return true
 end
 
+local function hasMessagePermission(message, permission)
+	if not message.member or not message.member:hasPermission(message.channel, permission) then
+		sendMessage(message.channel, 'You do not have permission to use that command.')
+		return false
+	end
+	return true
+end
+
 local function reportAction(interaction, success, err, successText)
 	if not success then
 		logError('moderation action failed', err)
@@ -108,6 +117,15 @@ local function reportAction(interaction, success, err, successText)
 	reply(interaction, successText, true)
 end
 
+local function reportMessageAction(message, success, err, successText)
+	if not success then
+		logError('moderation action failed', err)
+		sendMessage(message.channel, 'That action failed. Check the bot permissions and role order.')
+		return
+	end
+	sendMessage(message.channel, successText)
+end
+
 local function getOption(options, name)
 	for _, option in ipairs(options or {}) do
 		if option.name == name then
@@ -115,6 +133,39 @@ local function getOption(options, name)
 		end
 	end
 	return nil
+end
+
+local function getTargetAndReason(args)
+	local targetId = args:match('^<@!?([0-9]+)>') or args:match('^([0-9]+)')
+	if not targetId then
+		return nil, nil
+	end
+	local reason = args:gsub('^<@!?[0-9]+>%s*', '')
+	if reason == args then
+		reason = args:gsub('^[0-9]+%s*', '')
+	end
+	if reason == '' then
+		reason = 'No reason provided'
+	end
+	return targetId, reason
+end
+
+local function clearMessages(channel, amount)
+	local messages, fetchError = channel:getMessages(amount)
+	if not messages then
+		return false, nil, fetchError
+	end
+
+	local messageIds = {}
+	for recentMessage in messages:iter() do
+		table.insert(messageIds, recentMessage.id)
+	end
+	if #messageIds == 0 then
+		return true, 0
+	end
+
+	local success, err = channel:bulkDelete(messageIds)
+	return success, #messageIds, err
 end
 
 local function registerApplicationCommands()
@@ -165,6 +216,53 @@ client:on('messageCreate', function(message)
 			return
 		end
 		sendMessage(message.channel, 'Please keep the language appropriate.')
+		return
+	end
+
+	local command, args = (message.content or ''):match('^' .. prefix .. '([%w]+)%s*(.*)$')
+	if not command then
+		return
+	end
+	command = string.lower(command)
+
+	if command == 'help' then
+		sendMessage(message.channel, 'Commands: `/kick`, `/ban`, `/clear`, `/help` (also available with the `!` prefix).')
+	elseif command == 'kick' or command == 'ban' then
+		local permission = command == 'kick' and 'kickMembers' or 'banMembers'
+		if not hasMessagePermission(message, permission) then
+			return
+		end
+		local targetId, reason = getTargetAndReason(args)
+		if not targetId then
+			sendMessage(message.channel, ('Usage: `!%s @member [reason]`'):format(command))
+			return
+		end
+		local success, err
+		if command == 'kick' then
+			success, err = message.guild:kickUser(targetId, reason)
+			reportMessageAction(message, success, err, 'Member kicked.')
+		else
+			success, err = message.guild:banUser(targetId, reason)
+			reportMessageAction(message, success, err, 'Member banned.')
+		end
+	elseif command == 'clear' then
+		if not hasMessagePermission(message, 'manageMessages') then
+			return
+		end
+		local amount = tonumber(args)
+		if not amount or amount < 1 or amount > 100 or amount % 1 ~= 0 then
+			sendMessage(message.channel, 'Usage: `!clear <1-100>`')
+			return
+		end
+		local success, count, err = clearMessages(message.channel, amount)
+		if count == nil then
+			logError('could not fetch messages to clear', err)
+			sendMessage(message.channel, 'Could not fetch messages to clear.')
+		elseif count == 0 then
+			sendMessage(message.channel, 'There are no recent messages to clear.')
+		else
+			reportMessageAction(message, success, err, ('Deleted %d recent message(s).'):format(count))
+		end
 	end
 end)
 
@@ -177,7 +275,14 @@ client:on('interactionCreate', function(interaction)
 	local options = interaction.data.options or {}
 	if command == 'help' then
 		reply(interaction, 'Commands: `/kick`, `/ban`, `/clear`, `/help`.', true)
-	elseif command == 'kick' or command == 'ban' then
+		return
+	end
+	if not interaction.guild then
+		reply(interaction, 'This command can only be used in a server.', true)
+		return
+	end
+
+	if command == 'kick' or command == 'ban' then
 		local permission = command == 'kick' and 'kickMembers' or 'banMembers'
 		if not hasPermission(interaction, permission) then
 			return
@@ -205,24 +310,15 @@ client:on('interactionCreate', function(interaction)
 			reply(interaction, 'Choose a number from 1 to 100.', true)
 			return
 		end
-
-		local messages, fetchError = interaction.channel:getMessages(amount)
-		if not messages then
-			logError('could not fetch messages to clear', fetchError)
+		local success, count, err = clearMessages(interaction.channel, amount)
+		if count == nil then
+			logError('could not fetch messages to clear', err)
 			reply(interaction, 'Could not fetch messages to clear.', true)
-			return
-		end
-		local messageIds = {}
-		for recentMessage in messages:iter() do
-			table.insert(messageIds, recentMessage.id)
-		end
-		if #messageIds == 0 then
+		elseif count == 0 then
 			reply(interaction, 'There are no recent messages to clear.', true)
-			return
+		else
+			reportAction(interaction, success, err, ('Deleted %d recent message(s).'):format(count))
 		end
-
-		local success, err = interaction.channel:bulkDelete(messageIds)
-		reportAction(interaction, success, err, ('Deleted %d recent message(s).'):format(#messageIds))
 	end
 end)
 
