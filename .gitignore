@@ -1,3 +1,4 @@
 deps/
 .env
 *.log
+welcome_channels.json

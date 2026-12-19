@@ -1,6 +1,8 @@
 local discordia = require('discordia')
 require('discordia-interactions')
 
+local fs = require('fs')
+local json = require('json')
 local blockedWords = require('./blocked_words')
 local token = os.getenv('DISCORD_TOKEN')
 if not token or token == '' then
@@ -10,12 +12,38 @@ end
 local welcomeChannelId = os.getenv('WELCOME_CHANNEL_ID')
 local guildId = os.getenv('GUILD_ID')
 local prefix = '!'
-local client = discordia.Client()
+local settingsPath = 'welcome_channels.json'
 local optionType = {
 	string = 3,
 	integer = 4,
 	user = 6,
+	channel = 7,
+	subcommand = 1,
 }
+
+local function loadWelcomeChannels()
+	local contents, err = fs.readFileSync(settingsPath)
+	if not contents then
+		if err and tostring(err):match('ENOENT') then
+			return {}
+		end
+		error(('Could not read %s: %s'):format(settingsPath, tostring(err or 'unknown error')))
+	end
+
+	local ok, channels = pcall(json.decode, contents)
+	if not ok or type(channels) ~= 'table' then
+		error(('Could not decode %s as a JSON object'):format(settingsPath))
+	end
+	for serverId, channelId in pairs(channels) do
+		if type(serverId) ~= 'string' or type(channelId) ~= 'string' then
+			error(('%s must map server IDs to channel ID strings'):format(settingsPath))
+		end
+	end
+	return channels
+end
+
+local welcomeChannels = loadWelcomeChannels()
+local client = discordia.Client()
 
 client:enableIntents(discordia.enums.gatewayIntent.guilds)
 client:enableIntents(discordia.enums.gatewayIntent.guildMessages)
@@ -23,9 +51,21 @@ client:enableIntents(discordia.enums.gatewayIntent.messageContent)
 client:enableIntents(discordia.enums.gatewayIntent.guildMembers)
 
 local applicationCommands = {
+	{name = 'help', description = 'Show BlueBot208 commands'},
+	{name = 'ping', description = 'Check whether BlueBot208 is online'},
 	{
-		name = 'help',
-		description = 'Show BlueBot208 commands',
+		name = 'welcome',
+		description = 'Configure welcome messages',
+		options = {
+			{
+				name = 'setup',
+				description = 'Choose the welcome channel for this server',
+				type = optionType.subcommand,
+				options = {
+					{name = 'channel', description = 'Text channel for welcome messages', type = optionType.channel, required = true, channel_types = {0, 5}},
+				},
+			},
+		},
 	},
 	{
 		name = 'kick',
@@ -68,6 +108,21 @@ local function sendMessage(channel, content)
 	if not sent then
 		logError('could not send a message', err)
 	end
+end
+
+local function saveWelcomeChannel(serverId, channelId)
+	local updatedChannels = {}
+	for id, savedChannelId in pairs(welcomeChannels) do
+		updatedChannels[id] = savedChannelId
+	end
+	updatedChannels[serverId] = channelId
+
+	local success, err = fs.writeFileSync(settingsPath, json.encode(updatedChannels))
+	if not success then
+		return false, err
+	end
+	welcomeChannels = updatedChannels
+	return true
 end
 
 local function normalize(value)
@@ -135,6 +190,15 @@ local function getOption(options, name)
 	return nil
 end
 
+local function getSubcommandOptions(options, name)
+	for _, option in ipairs(options or {}) do
+		if option.name == name and option.type == optionType.subcommand then
+			return option.options or {}
+		end
+	end
+	return nil
+end
+
 local function getTargetAndReason(args)
 	local targetId = args:match('^<@!?([0-9]+)>') or args:match('^([0-9]+)')
 	if not targetId then
@@ -185,17 +249,18 @@ end
 client:on('ready', function()
 	print(('BlueBot208 is online as %s'):format(client.user.username))
 	if not welcomeChannelId or welcomeChannelId == '' then
-		print('WELCOME_CHANNEL_ID is not set; welcome messages are disabled.')
+		print('WELCOME_CHANNEL_ID is not set; use `/welcome setup` to configure a server.')
 	end
 	registerApplicationCommands()
 end)
 
 client:on('guildMemberAdd', function(member)
-	if not welcomeChannelId or welcomeChannelId == '' then
+	local channelId = welcomeChannels[member.guild.id] or welcomeChannelId
+	if not channelId or channelId == '' then
 		return
 	end
 
-	local channel = member.guild:getChannel(welcomeChannelId)
+	local channel = member.guild:getChannel(channelId)
 	if not channel then
 		logError('welcome channel is missing from the joining member\'s server')
 		return
@@ -226,7 +291,9 @@ client:on('messageCreate', function(message)
 	command = string.lower(command)
 
 	if command == 'help' then
-		sendMessage(message.channel, 'Commands: `/kick`, `/ban`, `/clear`, `/help` (also available with the `!` prefix).')
+		sendMessage(message.channel, 'Commands: `/kick`, `/ban`, `/clear`, `/welcome setup`, `/ping`, `/help` (also available with the `!` prefix).')
+	elseif command == 'ping' then
+		sendMessage(message.channel, 'Pong!')
 	elseif command == 'kick' or command == 'ban' then
 		local permission = command == 'kick' and 'kickMembers' or 'banMembers'
 		if not hasMessagePermission(message, permission) then
@@ -274,7 +341,10 @@ client:on('interactionCreate', function(interaction)
 	local command = interaction.data.name
 	local options = interaction.data.options or {}
 	if command == 'help' then
-		reply(interaction, 'Commands: `/kick`, `/ban`, `/clear`, `/help`.', true)
+		reply(interaction, 'Commands: `/kick`, `/ban`, `/clear`, `/welcome setup`, `/ping`, `/help`.', true)
+		return
+	elseif command == 'ping' then
+		reply(interaction, 'Pong!', true)
 		return
 	end
 	if not interaction.guild then
@@ -282,7 +352,26 @@ client:on('interactionCreate', function(interaction)
 		return
 	end
 
-	if command == 'kick' or command == 'ban' then
+	if command == 'welcome' then
+		if not hasPermission(interaction, 'manageGuild') then
+			return
+		end
+		local setupOptions = getSubcommandOptions(options, 'setup')
+		local channelId = setupOptions and getOption(setupOptions, 'channel')
+		local channel = channelId and interaction.guild:getChannel(channelId)
+		if not channel or (channel.type ~= 0 and channel.type ~= 5) then
+			reply(interaction, 'Choose a text or announcement channel in this server.', true)
+			return
+		end
+
+		local saved, err = saveWelcomeChannel(interaction.guild.id, channel.id)
+		if not saved then
+			logError('could not save the welcome channel', err)
+			reply(interaction, 'Could not save the welcome channel. Check that the bot can write its configuration file.', true)
+			return
+		end
+		reply(interaction, ('Welcome messages are now set to %s. New members will be mentioned there.'):format(channel.mentionString), true)
+	elseif command == 'kick' or command == 'ban' then
 		local permission = command == 'kick' and 'kickMembers' or 'banMembers'
 		if not hasPermission(interaction, permission) then
 			return
